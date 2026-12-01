@@ -1,0 +1,30 @@
+name: build
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  index-html-up-to-date:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v32
+        with:
+          nix_path: nixpkgs=https://github.com/NixOS/nixpkgs/archive/refs/tags/25.11.tar.gz
+
+      - name: Rebuild index.html from devel/ sources
+        run: nix-shell devel/shell.nix --run minifyAll
+
+      - name: Fail if the committed index.html is stale
+        run: |
+          chmod u+w index.html
+          if ! git diff --quiet -- index.html; then
+            echo "::error file=index.html::index.html is out of date; run 'nix-shell devel/shell.nix --run minifyAll' and commit the result."
+            git diff --stat -- index.html
+            exit 1
+          fi
+          echo "index.html is up to date with devel/script.js and devel/style.css."

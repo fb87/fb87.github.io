@@ -17,27 +17,90 @@
     return uri;
   };
 
-  const render_page = function(uri) {
-    fetch(file_path(uri)).then(response => {	
-      return response.text();
-    }).then((text) => {			
-      marked.use({renderer});
-      let html = marked.parse(text);
-      document.getElementById('content').innerHTML = html;
-      if (hljs != undefined) hljs.highlightAll();
-      let casts = document.getElementsByClassName("_the_asciinema_media");
-      for (var i = 0; i < casts.length; i++) {
-        let cast = casts[i];
-        if (cast.hasAttribute("file_uri")) {
+  // Resolve as soon as `check()` is true, or reject after `timeout` ms.
+  // The CDN scripts are loaded asynchronously, so at DOMContentLoaded (and
+  // even at load, if a CDN is slow or unreachable) `marked` may not exist yet.
+  const when_ready = function(check, timeout) {
+    return new Promise((resolve, reject) => {
+      const deadline = Date.now() + timeout;
+      const poll = function() {
+        if (check()) return resolve();
+        if (Date.now() > deadline) return reject(new Error("timed out"));
+        setTimeout(poll, 50);
+      };
+      poll();
+    });
+  };
+
+  const apply_plugins = function(container) {
+    if (typeof hljs !== "undefined") {
+      try { hljs.highlightAll(); } catch (error) { console.log(`hljs: ${error.message}`); }
+    }
+    if (typeof AsciinemaPlayer === "undefined") return;
+    let casts = container.getElementsByClassName("_the_asciinema_media");
+    for (let i = 0; i < casts.length; i++) {
+      let cast = casts[i];
+      if (cast.hasAttribute("file_uri")) {
+        try {
           AsciinemaPlayer.create(cast.getAttribute("file_uri"), cast, {
             terminalFontSize: "small",
             idleTimeLimit: 2,
           });
+        } catch (error) {
+          console.log(`asciinema: ${error.message}`);
         }
       }
-    }).catch((error) => {
+    }
+  };
+
+  let render_seq = 0;
+
+  const render_page = async function(uri) {
+    const seq = ++render_seq;
+    const content = document.getElementById('content');
+    if (!content) return;
+
+    let text;
+    try {
+      const response = await fetch(file_path(uri));
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      text = await response.text();
+    } catch (error) {
+      if (seq === render_seq) {
+        content.innerHTML = "";
+        content.appendChild(document.createTextNode(`Could not load ${uri}: ${error.message}`));
+      }
       console.log(`Error: ${error.message}`);
-    });
+      return;
+    }
+
+    try {
+      await when_ready(() => typeof marked !== "undefined", 15000);
+    } catch (error) {
+      if (seq === render_seq) {
+        content.innerHTML = "";
+        content.appendChild(document.createTextNode(
+          "The markdown renderer could not be loaded; please check your connection and reload."));
+      }
+      console.log(`Error: marked unavailable (${error.message})`);
+      return;
+    }
+    if (seq !== render_seq) return;
+
+    try {
+      marked.use({renderer});
+      content.innerHTML = marked.parse(text);
+    } catch (error) {
+      console.log(`Error: ${error.message}`);
+      return;
+    }
+
+    // Highlighting and asciinema playback are optional: give them a moment to
+    // arrive, then continue without them rather than failing the whole render.
+    await when_ready(() => typeof hljs !== "undefined" &&
+                            typeof AsciinemaPlayer !== "undefined", 5000).catch(() => {});
+    if (seq !== render_seq) return;
+    apply_plugins(content);
   };
 
   const renderer = {
@@ -81,7 +144,7 @@
     render_page(new_page.replace('#', ''));
   };
 
-  window.onload = window.onhashchange = _update_page;
+  window.onhashchange = _update_page;
 
   const scripts = [
     "https://cdnjs.cloudflare.com/ajax/libs/marked/14.1.3/marked.min.js",
@@ -148,5 +211,10 @@
     tag.href = `${window.location.origin}`;
     tag.innerHTML = `${window.location.hostname.toUpperCase()}`;
     document.body.appendChild(tag);
+
+    // Content is now in place; render as soon as marked is available rather
+    // than waiting for `load` (which may fire before, or never after, a slow
+    // CDN script).
+    _update_page();
   });
 })();
